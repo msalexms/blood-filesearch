@@ -1,0 +1,111 @@
+namespace filesearch
+
+priv fn search(file: str, query: str, from: u64, forward: bool) -> Option<u64> {
+    let data = std.bytes.of_str(file)
+    find(data.len(), from, query, true, forward) { at, len => data[at..at + len].to_vec() }
+}
+
+priv fn run(text: str, query: str, ignore_case: bool, cap: u64, cut: u64) -> str {
+    let data = std.bytes.of_str(text)
+    let f = Filter.new(query, ignore_case, cap)
+    f.push(data[0..cut])
+    f.push(data[cut..data.len()])
+    f.finish()
+    let out = Vec.new<str>()
+    for hit in f.hits {
+        out.push("${hit.line}@${hit.at}:${hit.text}")
+    }
+    if f.capped {
+        out.push("capped")
+    }
+    std.text.join(out, ";")
+}
+
+test "finds both ways and wraps" {
+    let file = "x".repeat(100).concat("NeEdLe").concat("x".repeat(100)).concat("needle").concat("x".repeat(50))
+    assert search(file, "needle", 0, true) == .Some(100)
+    assert search(file, "needle", 101, true) == .Some(206)
+    assert search(file, "needle", 207, true) == .Some(100)
+    assert search(file, "needle", 206, false) == .Some(100)
+    assert search(file, "needle", 100, false) == .Some(206)
+    assert search(file, "absent", 0, true) is .None
+    assert search(file, "", 0, true) is .None
+    assert search("ab", "abc", 0, true) is .None
+}
+
+test "a match is whole in one piece wherever the pieces are cut" {
+    for chunk in 1..=12u64 {
+        for from in 0..=20u64 {
+            for forward in [true, false] {
+                for at in 0..=16u64 {
+                    let whole = false
+                    for piece in plan(20, from, 4, forward, chunk) {
+                        assert piece.0 + piece.1 <= 20
+                        if piece.0 <= at && at + 4 <= piece.0 + piece.1 {
+                            whole = true
+                        }
+                    }
+                    assert whole
+                }
+            }
+        }
+    }
+}
+
+test "pieces go away from the start" {
+    assert plan(1000, 400, 5, true, 300) == [(400, 304), (700, 300), (0, 304), (300, 104)]
+    assert plan(1000, 400, 5, false, 300) == [(100, 304), (0, 104), (700, 300), (400, 304)]
+}
+
+test "matching lines wherever the pieces are cut" {
+    let text = "one\nERROR two\nthree\r\nwarn ERROR four\r\nfive ERR"
+    for cut in 0..=text.len() {
+        assert run(text, "error", true, 100, cut) == "2@4:ERROR two;4@21:warn ERROR four"
+    }
+    assert run("error\nERROR\n", "ERROR", false, 100, 3) == "2@6:ERROR"
+    assert run("a\nlast", "last", false, 100, 3) == "2@2:last"
+}
+
+test "alternatives" {
+    assert run("i a\nw WARN\nd c\ne ERROR WARN\n", "ERROR | WARN", false, 100, 9) == "2@4:w WARN;4@15:e ERROR WARN"
+    assert run("a\n", "", false, 100, 1) == ""
+}
+
+test "stops at the cap" {
+    assert run("x\nx\nx\nx\n", "x", false, 2, 3) == "1@0:x;2@2:x;capped"
+    assert run("x\nx\n", "x", false, 2, 3) == "1@0:x;2@2:x"
+}
+
+test "a line without end does not pile up" {
+    let f = Filter.new("z", false, 10)
+    let piece = "a".repeat(600000)
+    for _ in 0..6 {
+        f.push(std.bytes.of_str(piece).view_of())
+        assert f.carry.len() <= MAX_LINE
+    }
+    f.push(std.bytes.of_str("z\nz\n").view_of())
+    f.finish()
+    assert f.hits.len() == 2
+    assert f.hits[0].line == 1
+    assert f.hits[0].text.len() <= MAX_KEPT
+    assert f.hits[1].line == 2
+    assert f.hits[1].at == 3600002
+}
+
+test "the reader can read a real file" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let path = "${std.sys.Env.var_non_empty("TMPDIR") ?? std.sys.Env.var_non_empty("TEMP") ?? "."}/blood-filesearch-test.txt"
+        std.sys.Fs.write(path, std.bytes.of_str("hello big world\n"))?
+        defer { try { std.sys.Fs.remove(path)? } catch { _ => {} } }
+        let hit = find(16, 0, "BIG", true, true) { at, len =>
+            let out = std.bytes.Bytes.new()
+            try {
+                let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+                let _ = try { std.sys.Fs.read_at(fd, at, len, mut out)? } catch { _ => 0 }
+                std.sys.Fs.close(move fd)?
+            } catch { _ => {} }
+            out.into_vec()
+        }
+        assert hit == .Some(6)
+    }
+}

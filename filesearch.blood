@@ -1,0 +1,184 @@
+/// Searching a file too big to load: it is read piece by piece, never whole. The caller reads:
+/// `read(offset, length)` returns up to `length` bytes, and fewer only at the end of the file.
+namespace filesearch
+
+/// How much is read at once.
+pub const CHUNK: u64 = 4194304
+/// A longer line is treated as several.
+pub const MAX_LINE: u64 = 1048576
+/// What is kept of each line that matches.
+pub const MAX_KEPT: u64 = 4096
+
+/// `(offset, length)` pieces that cover a file of `total` bytes once, starting at `from` and
+/// wrapping around. Neighbours overlap so that a match of `n` bytes is always whole in one.
+pub fn plan(total: u64, from: u64, n: u64, forward: bool, chunk: u64) -> Vec<(u64, u64)> {
+    let start = std.num.min(from, total)
+    let out = Vec.new<(u64, u64)>()
+    if forward {
+        pieces_up(mut out, start, total, total, n, chunk)
+        pieces_up(mut out, 0, start, total, n, chunk)
+    } else {
+        pieces_down(mut out, 0, start, total, n, chunk)
+        pieces_down(mut out, start, total, total, n, chunk)
+    }
+    out
+}
+
+fn overlap(n: u64) -> u64 { if n > 0 { n - 1 } else { 0 } }
+
+fn pieces_up(mut out: Vec<(u64, u64)>, from: u64, to: u64, total: u64, n: u64, chunk: u64) {
+    let at = from
+    while at < to {
+        let end = std.num.min(std.num.min(at + chunk, to) + overlap(n), total)
+        out.push((at, end - at))
+        at += chunk
+    }
+}
+
+fn pieces_down(mut out: Vec<(u64, u64)>, from: u64, to: u64, total: u64, n: u64, chunk: u64) {
+    let end = to
+    while end > from {
+        let at = if end - from > chunk { end - chunk } else { from }
+        out.push((at, std.num.min(end + overlap(n), total) - at))
+        end = at
+    }
+}
+
+/// Offset of the next match starting at or after `from`, or of the previous one starting before
+/// it, wrapping around the file. `ignore_case` folds ASCII letters only.
+pub fn find(total: u64, from: u64, query: str, ignore_case: bool, forward: bool, read: (u64, u64) -> Vec<u8>) -> Option<u64> {
+    if query.is_empty() {
+        return .None
+    }
+    let needle = folded(std.bytes.of_str(query).view_of(), ignore_case)
+    for piece in plan(total, from, needle.len(), forward, CHUNK) {
+        let (at, len) = piece
+        let raw = read(at, len)
+        let hay = folded(raw.view_of(), ignore_case)
+        let hit: Option<u64> = if forward { first(hay.view_of(), 0, hay.len(), needle.view_of()) } else { std.bytes.rfind(hay.view_of(), needle.view_of()) }
+        if hit is .Some(p) {
+            return .Some(at + p)
+        }
+    }
+    .None
+}
+
+fn folded(s: [u8], fold: bool) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    if !fold {
+        out.push_bytes(s)
+        return out
+    }
+    for c in s {
+        out.push_byte(if c >= 'A' && c <= 'Z' { c + 32u8 } else { c })
+    }
+    out
+}
+
+fn first(hay: [u8], from: u64, to: u64, needle: [u8]) -> Option<u64> {
+    if needle.len() > to - from {
+        return .None
+    }
+    let p = std.bytes.find(hay, from, to, needle)
+    if p < to { .Some(p) } else { .None }
+}
+
+/// A line that matched.
+pub struct Hit {
+    /// Its number in the file, from 1.
+    line: u64
+    /// Where it starts in the file.
+    at: u64
+    text: str
+}
+
+/// Collects the lines that contain a text. Give it the file in order with `push`, in pieces of
+/// any size, and call `finish` at the end.
+pub struct Filter {
+    needles: Vec<std.bytes.Bytes>
+    ignore_case: bool
+    cap: u64
+    carry: std.bytes.Bytes
+    /// Where `carry` starts in the file, and the number of its line.
+    at: u64
+    line: u64
+    hits: Vec<Hit>
+    /// There were more than `cap` matches; the rest were left out.
+    capped: bool
+}
+
+/// ` | ` separates alternatives: `ERROR | WARN` keeps the lines with either.
+pub fn Filter.new(query: str, ignore_case: bool, cap: u64) -> Filter {
+    let needles = Vec.new<std.bytes.Bytes>()
+    for part in query.split(" | ") {
+        if !part.is_empty() {
+            needles.push(folded(std.bytes.of_str(part).view_of(), ignore_case))
+        }
+    }
+    Filter { needles, ignore_case, cap, carry: std.bytes.Bytes.new(), at: 0, line: 1, hits: Vec.new<Hit>(), capped: false }
+}
+
+pub fn Filter.push(mut f: Filter, piece: [u8]) {
+    f.carry.push_bytes(piece)
+    let end: u64 = match std.bytes.rfind_byte(f.carry.view_of(), '\n') {
+        .Some(p) => p + 1,
+        .None => if f.carry.len() > MAX_LINE { f.carry.len() } else { return },
+    }
+    f.scan(end)
+}
+
+/// The last line, when the file does not end in a line break.
+pub fn Filter.finish(mut f: Filter) {
+    let end = f.carry.len()
+    if end > 0 {
+        f.scan(end)
+    }
+}
+
+/// Looks at the first `end` bytes of `carry` and drops them.
+fn Filter.scan(mut f: Filter, end: u64) {
+    let taken = std.mem.replace(mut f.carry, std.bytes.Bytes.new())
+    let raw = taken.view_of()
+    let hay = folded(raw[0..end], f.ignore_case)
+    let h = hay.view_of()
+    // Where each alternative appears next.
+    let next = Vec.new<Option<u64>>()
+    for needle in f.needles {
+        next.push(first(h, 0, end, needle.view_of()))
+    }
+    let pos: u64 = 0
+    while !f.capped {
+        let nearest: Option<u64> = .None
+        for i in 0..next.len() {
+            if next[i] is .Some(p) && p < pos {
+                next[i] = first(h, pos, end, f.needles[i].view_of())
+            }
+            if next[i] is .Some(p) && p < (nearest ?? end) {
+                nearest = .Some(p)
+            }
+        }
+        let .Some(p) = nearest else { break }
+        let start: u64 = match std.bytes.rfind_byte(h[pos..p], '\n') {
+            .Some(b) => pos + b + 1,
+            .None => pos,
+        }
+        f.line += std.bytes.count_byte(h[pos..start], '\n')
+        let stop = std.bytes.find_byte(h, p, end, '\n')
+        if f.hits.len() >= f.cap {
+            f.capped = true
+        } else {
+            let last = if stop > start && raw[stop - 1] == '\r' { stop - 1 } else { stop }
+            let kept = std.num.min(last, start + MAX_KEPT)
+            f.hits.push(Hit { line: f.line, at: f.at + start, text: std.text.from_utf8_lossy(raw[start..kept]) })
+        }
+        pos = start
+        if stop >= end {
+            break
+        }
+        pos = stop + 1
+        f.line += 1
+    }
+    f.line += std.bytes.count_byte(h[pos..end], '\n')
+    f.at += end
+    f.carry.push_bytes(raw[end..raw.len()])
+}

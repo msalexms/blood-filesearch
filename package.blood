@@ -1,0 +1,5 @@
+/// Finding text and filtering lines in files too big to load.
+Package {
+    name: "filesearch"
+    src: "."
+}
