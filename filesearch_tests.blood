@@ -109,3 +109,7 @@ test "the reader can read a real file" {
         assert hit == .Some(6)
     }
 }
+
+test "pieces of nothing are taken as of one byte" {
+    assert plan(3, 0, 1, true, 0).len() == 3 && plan(3, 3, 1, false, 0).len() == 3
+}

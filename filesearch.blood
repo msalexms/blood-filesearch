@@ -10,9 +10,11 @@ pub const MAX_LINE: u64 = 1048576
 pub const MAX_KEPT: u64 = 4096
 
 /// `(offset, length)` pieces that cover a file of `total` bytes once, starting at `from` and
-/// wrapping around. Neighbours overlap so that a match of `n` bytes is always whole in one.
+/// wrapping around. Neighbours overlap so that a match of `n` bytes is always whole in one. A
+/// `chunk` of 0 is taken as 1.
 pub fn plan(total: u64, from: u64, n: u64, forward: bool, chunk: u64) -> Vec<(u64, u64)> {
     let start = std.num.min(from, total)
+    let chunk = std.num.max(chunk, 1)
     let out = Vec.new<(u64, u64)>()
     if forward {
         pieces_up(mut out, start, total, total, n, chunk)

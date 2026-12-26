@@ -1,6 +1,6 @@
 /// Finding text and filtering lines in files too big to load.
 Package {
     name: "filesearch"
-    version: "0.1.0"
+    version: "0.1.2"
     src: "."
 }
