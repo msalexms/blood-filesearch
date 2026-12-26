@@ -23,11 +23,11 @@ In your `package.blood`:
 
 ```blood
 deps: [
-    Dep { name: "filesearch", source: .Git { url: "https://github.com/msalexms/blood-filesearch", tag: "v0.1.1" } }
+    Dep { name: "filesearch", source: .Git { url: "https://github.com/msalexms/blood-filesearch", tag: "v0.1.3" } }
 ]
 ```
 
-Then run `blood pkg lock`. Requires Blood 0.0.23. With Blood 0.0.19, use [`v0.1.0`](https://github.com/msalexms/blood-filesearch/tree/v0.1.0). Blood is pre-alpha, so expect this library to change with it.
+Then run `blood pkg lock`. Requires Blood 0.0.23. With Blood 0.0.19, use [`v0.1.2`](https://github.com/msalexms/blood-filesearch/tree/v0.1.2). Blood is pre-alpha, so expect this library to change with it.
 
 ## Quick start
 

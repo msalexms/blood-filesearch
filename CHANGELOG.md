@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.3
+
+For Blood 0.0.23. It does the same as 0.1.2, which is the one for Blood 0.0.19.
+
+## 0.1.2
+
+- `plan` with pieces of 0 bytes never ended. They are taken as of 1.
+
 ## 0.1.1
 
 For Blood 0.0.23. It does the same as 0.1.0, which is the one for Blood 0.0.19.
